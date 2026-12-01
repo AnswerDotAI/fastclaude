@@ -21,19 +21,26 @@ dependencies = ["python-fastllm>=0.0.42"]
 Repository = "https://github.com/AnswerDotAI/fastclaude"
 Documentation = "https://AnswerDotAI.github.io/fastclaude/"
 
-[project.entry-points.nbdev]
-fastclaude = "fastclaude._modidx:d"
 
+[project.entry-points.fastship]
+fastclaude = "fastclaude._modidx:d"
 [tool.setuptools.dynamic]
 version = {attr = "fastclaude.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["fastclaude*"]
 
-[tool.nbdev]
-to_meta = ["export"]
-allowed_metadata_keys = ['solveit']
-allowed_cell_metadata_keys = ['solveit_ai']
-
 [tool.chkstyle]
 skip_paths = ["_modidx.py"]
+
+[tool.fastship]
+to-meta = ["export"]
+allowed-metadata-keys = ['solveit']
+allowed-cell-metadata-keys = ['solveit_ai']
+math = "dollars"
+title = "fastclaude"
+site-url = "https://AnswerDotAI.github.io/fastclaude"
+description = "Small completions-style Python interface backed by the Claude CLI"
+open-graph = true
+twitter-card = true
+toc = true
