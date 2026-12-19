@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastclaude"
-dynamic = ["version"]
 description = "Small completions-style Python interface backed by the Claude CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = ["python-fastllm>=0.0.42"]
+version = "0.0.8"
 
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/fastclaude"
@@ -24,9 +24,6 @@ Documentation = "https://AnswerDotAI.github.io/fastclaude/"
 
 [project.entry-points.fastship]
 fastclaude = "fastclaude._modidx:d"
-[tool.setuptools.dynamic]
-version = {attr = "fastclaude.__version__"}
-
 [tool.setuptools.packages.find]
 include = ["fastclaude*"]
 

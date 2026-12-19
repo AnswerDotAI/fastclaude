@@ -402,7 +402,7 @@ Keep the package small and cohesive:
 
 ```text
 fastclaude/
-    __init__.py       public exports and version
+    __init__.py       public exports
     core.py           ClaudeRun and request lifecycle
     protocol.py       subprocess NDJSON, control routing, callable bridge, interrupts
     session.py        native Claude transcript codec moved from llmsurgery
