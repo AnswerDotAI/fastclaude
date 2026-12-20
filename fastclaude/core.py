@@ -257,28 +257,14 @@ async def interrupt(self:ClaudeRun, timeout=30):
     "Ask Claude Code to end the turn while keeping the stream open for remaining events"
     return await self.proto.interrupt(timeout)
 
-# %% #a64794c5
-async def _wait_process(proc, timeout=5):
-    try:
-        await asyncio.wait_for(proc.wait(), timeout)
-        return True
-    except (TimeoutError, asyncio.TimeoutError): return False
-
-# %% #20690c2c
-async def _reap_process(proc):
-    if await _wait_process(proc): return
-    with suppress(ProcessLookupError): proc.terminate()
-    if await _wait_process(proc): return
-    with suppress(ProcessLookupError): proc.kill()
-    with suppress(Exception): await proc.wait()
-
 # %% #6e60c0aa
 @patch
 async def _cleanup(self:ClaudeRun):
     p = self.proc
     if p and p.returncode is None:
         with suppress(Exception): p.stdin.close()
-        await _reap_process(p)
+        try: await asyncio.wait_for(p.wait(), 5)
+        except TimeoutError: await stop_proc(p, grace=5)
     if self.proto: await self.proto.aclose()
     if self._spath and self._spath.exists():
         try:
