@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.9
+
+### Bug Fixes
+
+- Propagate initialization failures to the event iterator ([#13](https://github.com/AnswerDotAI/fastclaude/pull/13)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.8
 
 ### Bug Fixes
