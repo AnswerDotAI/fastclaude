@@ -111,7 +111,7 @@ class ClaudeProto:
         server='fastclaude', # SDK MCP server name, matching the `--mcp-config` entry
     ):
         self.proc,self.held,self.server = proc,held,server
-        self.schemas = mk_tools(tools or [])
+        self.schemas = mk_tools(tools)
         self._lock,self._n,self._pending,self._inflight = asyncio.Lock(),0,{},{}
 
     async def send(self, obj):
@@ -126,8 +126,9 @@ class ClaudeProto:
         rid = f'req_{self._n}_{os.urandom(4).hex()}'
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.send(ctrl_req(rid, **req))
-        try: return await asyncio.wait_for(fut, timeout)
+        try:
+            await self.send(ctrl_req(rid, **req))
+            return await asyncio.wait_for(fut, timeout)
         finally: self._pending.pop(rid, None)
 
     async def initialize(self, timeout=120):
@@ -170,7 +171,6 @@ async def _handle(self:ClaudeProto, rid, req):
         elif st=='hook_callback': resp = self._route(req)
         else: raise ValueError(f"unsupported control request: {st}")
         await self.send(ctrl_ok(rid, **resp))
-    except asyncio.CancelledError: raise
     except Exception as e: await self.send(ctrl_err(rid, e))
 
 # %% #57c71845

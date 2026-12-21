@@ -48,7 +48,10 @@ def cur_sess(
     cwd=None, # Project directory; the current directory if None
 ):
     "The newest transcript's session id for `cwd`, or the advertised id if none exists"
-    try: return max(sess_dir(cwd).glob('*.jsonl'), key=lambda p: p.stat().st_mtime).stem
+    return _current_id(sess_dir(cwd))
+
+def _current_id(folder):
+    try: return max(folder.glob('*.jsonl'), key=lambda p: p.stat().st_mtime).stem
     except ValueError: return os.environ.get('CLAUDE_CODE_SESSION_ID')
 
 # %% #b99b3b4e
@@ -62,15 +65,18 @@ def uniq_path(
     return Path(res[0]) if res else None
 
 # %% #5e24a7c3
+def _transcript(folder, sid): return folder/f'{sid}.jsonl'
+
 def sess_file(
     sid=None, # Session id or unique id prefix; `cur_sess(cwd)` if None
     cwd=None, # Project directory; the current directory, then all projects, if None
 ):
     "Path to the transcript of session `sid` for the project at `cwd`"
-    sid = sid or cur_sess(cwd)
-    p = sess_dir(cwd)/f'{sid}.jsonl'
+    folder = sess_dir(cwd)
+    sid = sid or _current_id(folder)
+    p = _transcript(folder, sid)
     if p.exists(): return p
-    root,pat = (sess_dir(cwd),f'{sid}*.jsonl') if cwd is not None else (SESSIONS,f'*/{sid}*.jsonl')
+    root,pat = (folder,f'{sid}*.jsonl') if cwd is not None else (SESSIONS,f'*/{sid}*.jsonl')
     return uniq_path(root.glob(pat), sid) or p
 
 # %% #379f7285
@@ -86,15 +92,13 @@ def sess_thread(
     recs, # Session records, e.g. from `load_sess`
 ):
     "The records on the active conversation chain, walking `parentUuid` back from the last record"
-    recs = L(r for r in recs if r.get('type') in ('user','assistant','attachment','system') and r.get('uuid'))
-    byid = {r.uuid:r for r in recs}
-    cur,res,seen = recs[-1],[],set()
-    while cur is not None:
-        if cur.uuid in seen: raise ValueError(f'parentUuid cycle at record uuid {cur.uuid}')
-        seen.add(cur.uuid)
-        res.append(cur)
-        cur = byid.get(cur.get('parentUuid'))
-    return L(reversed(res))
+    byid = {r['uuid']:r for r in recs if r.get('type') in ('user','assistant','attachment','system') and r.get('uuid')}
+    uid,chain = next(reversed(byid), None), {}
+    while uid in byid:
+        if uid in chain: raise ValueError(f'parentUuid cycle at record uuid {uid}')
+        chain[uid] = byid[uid]
+        uid = chain[uid].get('parentUuid')
+    return L(reversed(chain.values()))
 
 # %% #4bb05266
 def _txts(o, skip=()):
@@ -128,6 +132,12 @@ def _est_toks(o):
     return int(sum(len(s.split()) for s in _txts(o))*1.5)
 
 # %% #3453820f
+def _record_content(role, content):
+    if not isinstance(content, list): return content
+    blocks = [{k:v for k,v in b.items() if k!='cache_control'} if isinstance(b, dict) else b for b in content]
+    if role=='user' and blocks and all(isinstance(b, dict) and b.get('type')=='text' for b in blocks): return ''.join(b['text'] for b in blocks)
+    return blocks
+
 def mk_rec(
     role, # 'user' or 'assistant'
     content, # A string, or a list of content blocks
@@ -140,9 +150,7 @@ def mk_rec(
 ):
     "A transcript record for one conversation message, ready for `save_sess`"
     uid = uid or str(uuid.uuid4())
-    if isinstance(content, list):
-        content = [{k:v for k,v in b.items() if k!='cache_control'} if isinstance(b, dict) else b for b in content]
-        if role=='user' and content and all(isinstance(b, dict) and b.get('type')=='text' for b in content): content = ''.join(b['text'] for b in content)
+    content = _record_content(role, content)
     msg = dict(type='message', role=role, content=content)
     r = dict(type=role, uuid=uid, parentUuid=None, sessionId=None, timestamp=ts or _now(), cwd=str(Path(cwd).expanduser().resolve()),
         version=CC_VERSION, gitBranch='HEAD', isSidechain=False, userType='external', entrypoint='cli', session_id=None, message=msg)
@@ -159,9 +167,11 @@ def mk_rec(
     return dict(r, **kwargs)
 
 # %% #882a017d
-def _chain(recs, sid, prev, ts, used=()):
-    "Chain `recs` for session `sid` after uuid `prev`, refusing duplicate uuids (a cycle on disk otherwise)"
-    seen = set(used)
+def _write_sess(path, recs, ts=None, append=False):
+    "Link records to their predecessors, rejecting cycles before writing."
+    old = [r['uuid'] for r in path.read_jsonl() if 'uuid' in r] if append else []
+    sid,prev,seen = path.stem,last(old),set(old)
+    recs = listify(recs)
     for r in recs:
         if 'uuid' not in r: continue   # bookkeeping records (last-prompt, mode, ...) ride along unchained
         if (u := r['uuid']) in seen: raise ValueError(f'duplicate record uuid {u}')
@@ -169,6 +179,11 @@ def _chain(recs, sid, prev, ts, used=()):
         r['sessionId'],r['parentUuid'],prev = sid,prev,u
         if ts: r['timestamp'] = _now() if ts is True else ts
         if 'session_id' in r: r['session_id'] = sid
+    text = ''.join(xdumps(r)+'\n' for r in recs)
+    if append:
+        with path.open('a') as f: f.write(text)
+    else: path.mk_write(text)
+    return sid
 
 def save_sess(
     recs, # Records in conversation order, e.g. from `mk_rec`
@@ -177,12 +192,7 @@ def save_sess(
     ts=None, # If given, stamp every record's timestamp: True for the current time, or an ISO8601 string
 ):
     "Chain `recs`, write them as session `sid` for the project at `cwd`, and return `sid`"
-    sid = sid or str(uuid.uuid4())
-    _chain(recs, sid, None, ts)
-    f = sess_file(sid, cwd or '.')
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(''.join(xdumps(r)+'\n' for r in recs))
-    return sid
+    return _write_sess(_transcript(sess_dir(cwd), sid or uuid.uuid4()), recs, ts)
 
 # %% #100586c9
 def append_sess(
@@ -192,11 +202,7 @@ def append_sess(
     ts=None, # If given, stamp each appended record's timestamp: True for the current time, or an ISO8601 string
 ):
     "Chain `recs` onto the tail of session `sid` and append them to its transcript, returning `sid`"
-    sid = sid or cur_sess(cwd)
-    old = [r['uuid'] for r in load_sess(sid, cwd) if 'uuid' in r]
-    _chain(recs, sid, last(old), ts, old)
-    with sess_file(sid, cwd).open('a') as f: f.writelines(xdumps(r)+'\n' for r in recs)
-    return sid
+    return _write_sess(sess_file(sid, cwd), recs, ts, append=True)
 
 # %% #0e3c39a2
 def msgs2recs(
@@ -271,9 +277,8 @@ def fork_session(
     reps = [x for r in recs if r.get('type')=='content-replacement' and r.get('sessionId')==ssid for x in (r.get('replacements') or [])]
     if reps: out.append(dict(type='content-replacement', sessionId=fsid, replacements=reps, uuid=str(uuid.uuid4()), timestamp=now))
     out.append(dict(type='custom-title', sessionId=fsid, customTitle=title or f'{_fork_title(recs)} (fork)', uuid=str(uuid.uuid4()), timestamp=now))
-    p = sess_dir(cwd)/f'{fsid}.jsonl'
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(''.join(json.dumps(obj2dict(r), separators=(',',':'))+'\n' for r in out))
+    p = _transcript(sess_dir(cwd), fsid)
+    p.mk_write(''.join(json.dumps(obj2dict(r), separators=(',',':'))+'\n' for r in out))
     return fsid
 
 # %% #05433084
