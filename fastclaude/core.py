@@ -225,8 +225,10 @@ def _track(self:ClaudeRun, m):
 @patch
 async def _kick(self:ClaudeRun, prompt):
     "Complete the handshake and send the live prompt if present"
-    await self.proto.initialize()
-    if prompt is not None: await self.proto.send(dict(type='user', message=dict(role='user', content=prompt)))
+    try:
+        await self.proto.initialize()
+        if prompt is not None: await self.proto.send(dict(type='user', message=dict(role='user', content=prompt)))
+    except Exception as e: self.proc.stdout.set_exception(e)
 
 # %% #ce7d4c70
 @patch
