@@ -27,6 +27,7 @@ from fastcore.xdg import xdg_cache_home
 from fastllm.anthropic import denorm_msgs, norm_parts
 from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, Media
 from .session import *
+from .session import _record_content, _write_sess, _transcript
 from .protocol import *
 
 # %% #b5122707
@@ -73,14 +74,10 @@ def compile_msgs(
 
 # %% #33a30a50
 def _context_prefix(recs):
-    msgs = []
-    for r in recs:
-        m = r['message']
-        content = m['content']
-        if m['role']=='user' and not isinstance(content, str) and all(b.get('type')=='text' for b in content):
-            content = ''.join(b['text'] for b in content)
-        msgs.append(dict(role=m['role'], content=content))
-    return stable_uuid(canon(msgs))
+    def message(m):
+        role = m['role']
+        return dict(role=role, content=_record_content(role, m['content']))
+    return stable_uuid(canon([message(r['message']) for r in recs]))
 
 
 def _restore_context(path, recs):
@@ -96,10 +93,7 @@ def _save_context(path, recs):
         if r.get('type') in ('user','assistant'): hist.append(r)
         elif r.get('attachment', {}).get('type')=='session_context':
             context = dict(n=len(hist), prefix=_context_prefix(hist), record=r)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f'.{uuid.uuid4().hex}.tmp')
-            tmp.write_text(canon(context))
-            tmp.replace(path)
+            with atomic_save(path, mode='w') as f: f.write(canon(context))
             return
 
 # %% #0c3b7a6a
@@ -131,9 +125,9 @@ def claude_cmd(
     if tools: servers[MCP_SERVER] = dict(type='sdk', name=MCP_SERVER)
     if servers: c += ['--mcp-config', json.dumps(dict(mcpServers=servers))]
     c.append('--strict-mcp-config')
-    c += ['--tools', ','.join(native_tools)]
-    if allowed: c += ['--allowedTools', ','.join(allowed)]
-    if setting_sources is not None: c.append(f"--setting-sources={','.join(setting_sources)}")
+    c += ['--tools', ','.join(listify(native_tools))]
+    if allowed: c += ['--allowedTools', ','.join(listify(allowed))]
+    if setting_sources is not None: c.append(f"--setting-sources={','.join(listify(setting_sources))}")
     for f,v in (('--max-turns',max_turns), ('--max-budget-usd',max_budget), ('--permission-mode',permission_mode), ('--thinking',thinking), ('--effort',effort)):
         if v is not None: c += [f, str(v)]
     return c
@@ -191,25 +185,23 @@ async def _spawn(self:ClaudeRun):
         tu,tr = deferred
         recs.append(mk_deferred(tu, cwd=self.cwd))
         held,self._deferred = tool_reply(tr.get('content',''), tr.get('is_error', False)),tu['id']
-    if recs:
-        save_sess(recs, sid, self.cwd)
-        self._spath = sess_file(sid, self.cwd)
-    schemas = mk_tools(self.tools or [])
-    allowed = [MCP_PREFIX+s['name'] for s in schemas] + list(self.native_tools) + list(self.allowed)
+    schemas,native = mk_tools(self.tools),listify(self.native_tools)
+    allowed = [MCP_PREFIX+s['name'] for s in schemas] + native + listify(self.allowed)
     argv = claude_cmd(self.model, resume=sid if recs else None, tools=bool(schemas),
-        native_tools=self.native_tools, allowed=allowed, **self.cmd_kwargs)
-    if not shutil.which(argv[0]):
-        await self.aclose()
-        raise FileNotFoundError(f"claude executable not found: {argv[0]}")
+        native_tools=native, allowed=allowed, **self.cmd_kwargs)
+    if not shutil.which(argv[0]): raise FileNotFoundError(f"claude executable not found: {argv[0]}")
+    if recs:
+        self._spath = _transcript(sess_dir(self.cwd), sid)
+        _write_sess(self._spath, recs)
     self.proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, limit=2**25, cwd=self.cwd, env=dict(claude_env(), **(self.env or {})))
-    self.proto = ClaudeProto(self.proc, tools=self.tools, held=held, server=MCP_SERVER)
+    self.proto = ClaudeProto(self.proc, tools=schemas, held=held, server=MCP_SERVER)
     return prompt
 
 # %% #8d5f8fe6
 def unqual(nm):
     "Remove the `mcp__fastclaude__` prefix from `nm` when present"
-    return nm[len(MCP_PREFIX):] if nm and nm.startswith(MCP_PREFIX) else nm
+    return nm.removeprefix(MCP_PREFIX) if nm else nm
 
 def _flat(c): return c if isinstance(c, str) else '\n'.join(b.get('text','') for b in c if b.get('type')=='text')
 
@@ -217,7 +209,7 @@ def _flat(c): return c if isinstance(c, str) else '\n'.join(b.get('text','') for
 def _track(self:ClaudeRun, m):
     "Update `.messages` or `.result` from one raw event"
     t,c = m.get('type'), nested_idx(m, 'message', 'content')
-    if t=='system' and m.get('subtype')=='init' and not self._spath: self._spath = sess_file(m['session_id'], self.cwd)
+    if t=='system' and m.get('subtype')=='init' and not self._spath: self._spath = _transcript(sess_dir(self.cwd), m['session_id'])
     if t=='assistant' and isinstance(c, list):
         parts = norm_parts(m['message'])
         for p in parts:
@@ -240,15 +232,16 @@ async def _kick(self:ClaudeRun, prompt):
 @patch
 async def _run(self:ClaudeRun):
     "Start Claude Code and yield raw events through its terminal result"
-    prompt = await self._spawn()
-    kick = asyncio.create_task(self._kick(prompt))
+    kick = None
     try:
+        prompt = await self._spawn()
+        kick = asyncio.create_task(self._kick(prompt))
         async for m in self.proto.events():
             self._track(m)
             yield m
             if m.get('type')=='result': break
     finally:
-        kick.cancel()
+        if kick: kick.cancel()
         await self.aclose()
 
 # %% #274024f8
