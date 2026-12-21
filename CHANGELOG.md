@@ -2,6 +2,14 @@
 
 <!-- do not remove -->
 
+## 0.0.8
+
+### Bug Fixes
+
+- Preserve transcript identity and clean up failed starts ([#12](https://github.com/AnswerDotAI/fastclaude/pull/12)), thanks to [@jph00](https://github.com/jph00)
+- Join the split messages of one reply so parallel tool results stay paired ([#11](https://github.com/AnswerDotAI/fastclaude/pull/11)), thanks to [@KeremTurgutlu](https://github.com/KeremTurgutlu)
+
+
 ## 0.0.7
 
 ### Bugs Squashed
