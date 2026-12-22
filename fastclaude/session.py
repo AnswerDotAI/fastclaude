@@ -88,11 +88,14 @@ def load_recs(path):
 ant_data = Path(files('fastclaude')/'data'/'ant')
 
 # %% #e1ee325a
+_chain_types = ('user','assistant','attachment','system')
+def _on_chain(r): return r.get('type') in _chain_types and bool(r.get('uuid'))
+
 def sess_thread(
     recs, # Session records, e.g. from `load_sess`
 ):
-    "The records on the active conversation chain, walking `parentUuid` back from the last record"
-    byid = {r['uuid']:r for r in recs if r.get('type') in ('user','assistant','attachment','system') and r.get('uuid')}
+    "Recover the active conversation by following `parentUuid` backwards from the last conversation record."
+    byid = {r['uuid']:r for r in recs if _on_chain(r)}
     uid,chain = next(reversed(byid), None), {}
     while uid in byid:
         if uid in chain: raise ValueError(f'parentUuid cycle at record uuid {uid}')
@@ -167,20 +170,25 @@ def mk_rec(
     return dict(r, **kwargs)
 
 # %% #882a017d
-def _write_sess(path, recs, ts=None, append=False):
-    "Link records to their predecessors, rejecting cycles before writing."
-    old = [r['uuid'] for r in path.read_jsonl() if 'uuid' in r] if append else []
-    sid,prev,seen = path.stem,last(old),set(old)
+def _write_sess(path, recs, ts=None, append=False, *, relink=True):
+    "Stamp the session ID and reject duplicate UUIDs. A native fork keeps its own parent links."
+    sid,prev,seen = path.stem,None,set()
+    prior = path.read_text() if append else ''
+    for r in loads_jsonl(prior, name=path):
+        if 'uuid' in r: seen.add(r['uuid'])
+        if _on_chain(r): prev = r['uuid']
     recs = listify(recs)
     for r in recs:
-        if 'uuid' not in r: continue   # bookkeeping records (last-prompt, mode, ...) ride along unchained
+        if 'uuid' not in r: continue
         if (u := r['uuid']) in seen: raise ValueError(f'duplicate record uuid {u}')
         seen.add(u)
-        r['sessionId'],r['parentUuid'],prev = sid,prev,u
+        r['sessionId'] = sid
+        if relink and _on_chain(r): r['parentUuid'],prev = prev,u
         if ts: r['timestamp'] = _now() if ts is True else ts
         if 'session_id' in r: r['session_id'] = sid
-    text = ''.join(xdumps(r)+'\n' for r in recs)
+    text = ''.join(xdumps(r, separators=(',',':'))+'\n' for r in recs)
     if append:
+        if prior and text and not prior.endswith('\n'): text = '\n'+text
         with path.open('a') as f: f.write(text)
     else: path.mk_write(text)
     return sid
@@ -242,8 +250,8 @@ def sess_id(recs):
 def _fork_title(recs):
     "The source's last custom or AI title, else its first user prompt line"
     for k in ('customTitle','aiTitle'):
-        if t := last((r[k] for r in recs if r.get(k)), None): return t
-    return first((rec_txt(r).partition('\n')[0] for r in recs if r.get('type')=='user'), 'Forked session')
+        if t := first(r[k] for r in reversed(recs) if r.get(k)): return t
+    return next((rec_txt(r).partition('\n')[0] for r in recs if r.get('type')=='user'), 'Forked session')
 
 def fork_session(
     sid=None, # Session id or unique prefix to fork; the current session if None
@@ -254,32 +262,29 @@ def fork_session(
     "Fork a session natively: fresh session id and record uuids, rebuilt parent chain; returns the new sid"
     recs = load_recs(sess_file(sid, cwd))
     ssid = sess_id(recs)
-    keep = [r for r in recs if r.get('type') in ('user','assistant','attachment','system','progress')
-        and isinstance(r.get('uuid'), str) and not r.get('isSidechain')]
-    if up_to:
-        idx = first((i for i,r in enumerate(keep) if r['uuid']==up_to), None)
-        if idx is None: raise ValueError(f'uuid not in transcript: {up_to}')
-        keep = keep[:idx+1]
-    ids = {r['uuid']: str(uuid.uuid4()) for r in keep}
-    by_id = {r['uuid']: r for r in keep}
-    fsid,now = str(uuid.uuid4()),_now()
-    writable = [r for r in keep if r.get('type')!='progress']
-    out = []
-    for i,r in enumerate(writable):
-        pid = r.get('parentUuid')
-        while pid and by_id.get(pid, {}).get('type')=='progress': pid = by_id[pid].get('parentUuid')
-        f = {**r, 'uuid': ids[r['uuid']], 'parentUuid': ids.get(pid), 'sessionId': fsid, 'isSidechain': False}
-        f['timestamp'] = now if i==len(writable)-1 else r.get('timestamp', now)
-        f['logicalParentUuid'] = ids.get(lp, lp) if (lp := r.get('logicalParentUuid')) else None
-        f['forkedFrom'] = dict(sessionId=ssid, messageUuid=r['uuid'])
-        for k in ('teamName','agentName','slug','sourceToolAssistantUUID'): f.pop(k, None)
-        out.append(f)
+    ids,out = {},[]
+    for r in recs:
+        if r.get('isSidechain') or not isinstance(uid := r.get('uuid'), str): continue
+        if r.get('type')=='progress': ids[uid] = ids.get(r.get('parentUuid'))
+        elif _on_chain(r):
+            ids[uid] = str(uuid.uuid4())
+            out.append(r)
+        else: continue
+        if uid==up_to: break
+    else:
+        if up_to: raise ValueError(f'uuid not in transcript: {up_to}')
+    now = _now()
+    for r in out:
+        uid,lp = r['uuid'],r.get('logicalParentUuid')
+        r.update(uuid=ids[uid], parentUuid=ids.get(r.get('parentUuid')), logicalParentUuid=ids.get(lp, lp), isSidechain=False,
+            forkedFrom=dict(sessionId=ssid, messageUuid=uid))
+        r.setdefault('timestamp', now)
+        for k in ('teamName','agentName','slug','sourceToolAssistantUUID'): r.pop(k, None)
+    if out: out[-1]['timestamp'] = now
     reps = [x for r in recs if r.get('type')=='content-replacement' and r.get('sessionId')==ssid for x in (r.get('replacements') or [])]
-    if reps: out.append(dict(type='content-replacement', sessionId=fsid, replacements=reps, uuid=str(uuid.uuid4()), timestamp=now))
-    out.append(dict(type='custom-title', sessionId=fsid, customTitle=title or f'{_fork_title(recs)} (fork)', uuid=str(uuid.uuid4()), timestamp=now))
-    p = _transcript(sess_dir(cwd), fsid)
-    p.mk_write(''.join(json.dumps(obj2dict(r), separators=(',',':'))+'\n' for r in out))
-    return fsid
+    if reps: out.append(dict(type='content-replacement', replacements=reps, uuid=str(uuid.uuid4()), timestamp=now))
+    out.append(dict(type='custom-title', customTitle=title or f'{_fork_title(recs)} (fork)', uuid=str(uuid.uuid4()), timestamp=now))
+    return _write_sess(_transcript(sess_dir(cwd), uuid.uuid4()), out, relink=False)
 
 # %% #05433084
 def mk_tu(
