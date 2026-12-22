@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.10
+
+### Bug Fixes
+
+- Preserve conversation history when appending to a forked Claude session ([#14](https://github.com/AnswerDotAI/fastclaude/pull/14)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.9
 
 ### Bug Fixes
