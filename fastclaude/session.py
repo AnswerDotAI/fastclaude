@@ -8,7 +8,7 @@ Claude Code keeps conversations at `~/.claude/projects/<dir>/<session-id>.jsonl`
 
 Conversation records have type `user` or `assistant`. Their main fields are `type`, `uuid`, `parentUuid`, `sessionId`, `timestamp`, and `message`. A tool result belongs to a `user` record with `tool_result` content blocks.
 
-`load_sess` and `load_recs` read all records without changing the file. `sess_thread` follows `parentUuid` links backwards from the last eligible record to recover the active conversation. `rec_txt` extracts readable text from a record's message content.
+`load_sess` and `load_recs` read all records without changing the file. `sess_thread` follows `parentUuid` links back from the last eligible record and includes parallel results for tools called on that branch. `rec_txt` extracts readable text from a record's message content.
 
 ## Building sessions
 
@@ -24,9 +24,9 @@ Docs: https://AnswerDotAI.github.io/fastclaude/session.md"""
 
 # %% auto #0
 __all__ = ['SESSIONS', 'ant_data', 'CC_VERSION', 'sess_dir', 'cur_sess', 'uniq_path', 'sess_file', 'load_recs', 'sess_thread',
-           'rec_txt', 'canon', 'stable_uuid', 'mk_envelope', 'mk_rec', 'save_sess', 'append_sess', 'msgs2recs',
-           'msgs2sess', 'sess_id', 'fork_session', 'mk_tu', 'mk_tr', 'tool_turn', 'mk_deferred', 'load_sess',
-           'prefix_tools']
+           'rec_txt', 'canon', 'stable_uuid', 'api_id', 'set_assistant_ids', 'mk_envelope', 'mk_rec', 'append_recs',
+           'save_sess', 'append_sess', 'msgs2recs', 'msgs2sess', 'sess_id', 'fork_session', 'mk_tu', 'mk_tr',
+           'tool_turn', 'mk_deferred', 'load_sess', 'prefix_tools']
 
 # %% #4ca88f98
 import json, os, re, uuid
@@ -75,10 +75,10 @@ def sess_file(
     "Path to the transcript of session `sid` for the project at `cwd`"
     folder = sess_dir(cwd)
     sid = sid or _current_id(folder)
-    p = _transcript(folder, sid)
-    if p.exists(): return p
+    path = _transcript(folder, sid)
+    if path.exists(): return path
     root,pat = (folder,f'{sid}*.jsonl') if cwd is not None else (SESSIONS,f'*/{sid}*.jsonl')
-    return uniq_path(root.glob(pat), sid) or p
+    return uniq_path(root.glob(pat), sid) or path
 
 # %% #379f7285
 def load_recs(path):
@@ -92,30 +92,44 @@ ant_data = Path(files('fastclaude')/'data'/'ant')
 _chain_types = ('user','assistant','attachment','system')
 def _on_chain(r): return r.get('type') in _chain_types and bool(r.get('uuid'))
 
+def _parallel_result(r, chain):
+    "A parallel tool result can link to an earlier call instead of the preceding result."
+    if r['type']!='user' or r.get('isSidechain'): return False
+    parent = chain.get(r.get('parentUuid'))
+    if not parent or parent['type']!='assistant': return False
+    calls,results = parent['message']['content'],r['message']['content']
+    if not is_listy(calls) or not is_listy(results) or not results: return False
+    ids = {b['id'] for b in calls if b['type']=='tool_use'}
+    return all(b['type']=='tool_result' and b['tool_use_id'] in ids for b in results)
+
 def sess_thread(
     recs, # Session records, e.g. from `load_sess`
 ):
-    "Recover the active conversation by following `parentUuid` backwards from the last conversation record."
+    "The active parent chain and its parallel tool results, in transcript order."
     byid = {r['uuid']:r for r in recs if _on_chain(r)}
     uid,chain = next(reversed(byid), None), {}
     while uid in byid:
         if uid in chain: raise ValueError(f'parentUuid cycle at record uuid {uid}')
         chain[uid] = byid[uid]
         uid = chain[uid].get('parentUuid')
-    return L(reversed(chain.values()))
+    return L(r for key,r in byid.items() if key in chain or _parallel_result(r, chain))
 
 # %% #4bb05266
-def _txts(o, skip=()):
+def _txts(o):
     if isinstance(o, str): yield o
-    elif isinstance(o, dict): yield from (t for k,v in o.items() if k not in skip for t in _txts(v, skip))
-    elif is_listy(o): yield from (t for x in o for t in _txts(x, skip))
+    elif isinstance(o, dict):
+        if o.get('type')=='base64': return
+        for k,v in o.items():
+            if k not in ('type','id','tool_use_id','signature'): yield from _txts(v)
+    elif is_listy(o):
+        for x in o: yield from _txts(x)
 
 # %% #d7985a13
 def rec_txt(
     r, # A session record
 ):
-    "Every readable string in `r`'s message content, joined, for finding records by text"
-    return '\n'.join(_txts(obj2dict(r).get('message', {}).get('content', ''), skip=('type','id','tool_use_id','signature')))
+    "Searchable text from `r`'s message content, excluding ids, signatures and base64 media."
+    return '\n'.join(_txts(r.get('message', {}).get('content', '')))
 
 # %% #44743a5a
 CC_VERSION = '2.1.223'
@@ -127,6 +141,16 @@ def canon(o):
 def stable_uuid(s):
     "A uuid deterministically derived from string `s`"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, s))
+
+def api_id(kind, seed):
+    "A deterministic Claude API id, with prefix `kind` and 24 hexadecimal digits"
+    return kind+'_'+stable_uuid(seed).replace('-', '')[:24]
+
+def set_assistant_ids(r):
+    "Derive the assistant's request and message ids from its record UUID."
+    uid = r['uuid']
+    r['requestId'] = api_id('req', f'{uid}:req')
+    r['message']['id'] = api_id('msg', f'{uid}:msg')
 
 # %% #13e1128d
 def _now(): return datetime.now(timezone.utc).strftime(r'%Y-%m-%dT%H:%M:%S.%f')[:-3]+'Z'
@@ -167,19 +191,27 @@ def mk_rec(
         r['toolUseResult'] = c if isinstance(c, list) else [dict(type='text', text=c)]
     if role=='assistant':
         tu = isinstance(content, list) and any(isinstance(b, dict) and b.get('type')=='tool_use' for b in content)
-        uid = r['uuid']
-        r['requestId'] = 'req_'+stable_uuid(f'{uid}:req').replace('-', '')[:24]
-        msg.update(id='msg_'+stable_uuid(f'{uid}:msg').replace('-', '')[:24],
-            stop_reason='tool_use' if tu else 'end_turn', stop_sequence=None, stop_details=None)
+        set_assistant_ids(r)
+        msg.update(stop_reason='tool_use' if tu else 'end_turn', stop_sequence=None, stop_details=None)
         if model: msg['model'] = model
     return dict(r, **kwargs)
 
 # %% #882a017d
+def _jsonl(recs): return ''.join(xdumps(r, separators=(',',':'))+'\n' for r in recs)
+
+def append_recs(path, recs):
+    "Append records to a JSONL transcript without changing their ids or parent links."
+    text = _jsonl(recs)
+    with Path(path).open('a+b') as f:
+        if text and f.tell():
+            f.seek(-1, 2)
+            if f.read(1)!=b'\n': f.write(b'\n')
+        f.write(text.encode())
+
 def _write_sess(path, recs, ts=None, append=False, *, relink=True):
     "Stamp the session ID and reject duplicate UUIDs. A native fork keeps its own parent links."
     sid,prev,seen = path.stem,None,set()
-    prior = path.read_text() if append else ''
-    for r in loads_jsonl(prior, name=path):
+    for r in path.read_jsonl() if append else ():
         if 'uuid' in r: seen.add(r['uuid'])
         if _on_chain(r): prev = r['uuid']
     recs = listify(recs)
@@ -191,11 +223,8 @@ def _write_sess(path, recs, ts=None, append=False, *, relink=True):
         if relink and _on_chain(r): r['parentUuid'],prev = prev,u
         if ts: r['timestamp'] = _now() if ts is True else ts
         if 'session_id' in r: r['session_id'] = sid
-    text = ''.join(xdumps(r, separators=(',',':'))+'\n' for r in recs)
-    if append:
-        if prior and text and not prior.endswith('\n'): text = '\n'+text
-        with path.open('a') as f: f.write(text)
-    else: path.mk_write(text)
+    if append: append_recs(path, recs)
+    else: path.mk_write(_jsonl(recs))
     return sid
 
 def save_sess(
@@ -262,7 +291,7 @@ def fork_session(
     title=None, # Fork title; the source's `_fork_title` plus ' (fork)' if None
 ):
     "Fork a session natively: fresh session id and record uuids, rebuilt parent chain; returns the new sid"
-    recs = load_recs(sess_file(sid, cwd))
+    recs = sess_file(sid, cwd).read_jsonl()
     ssid = sess_id(recs)
     ids,out = {},[]
     for r in recs:
