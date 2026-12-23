@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.12
+
+### New Features
+
+- Keep parallel tool results in Claude session history ([#16](https://github.com/AnswerDotAI/fastclaude/pull/16)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.11
 
 ### New Features
