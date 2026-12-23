@@ -24,8 +24,9 @@ Docs: https://AnswerDotAI.github.io/fastclaude/session.md"""
 
 # %% auto #0
 __all__ = ['SESSIONS', 'ant_data', 'CC_VERSION', 'sess_dir', 'cur_sess', 'uniq_path', 'sess_file', 'load_recs', 'sess_thread',
-           'rec_txt', 'canon', 'stable_uuid', 'mk_rec', 'save_sess', 'append_sess', 'msgs2recs', 'msgs2sess', 'sess_id',
-           'fork_session', 'mk_tu', 'mk_tr', 'tool_turn', 'mk_deferred', 'load_sess', 'prefix_tools']
+           'rec_txt', 'canon', 'stable_uuid', 'mk_envelope', 'mk_rec', 'save_sess', 'append_sess', 'msgs2recs',
+           'msgs2sess', 'sess_id', 'fork_session', 'mk_tu', 'mk_tr', 'tool_turn', 'mk_deferred', 'load_sess',
+           'prefix_tools']
 
 # %% #4ca88f98
 import json, os, re, uuid
@@ -130,9 +131,16 @@ def stable_uuid(s):
 # %% #13e1128d
 def _now(): return datetime.now(timezone.utc).strftime(r'%Y-%m-%dT%H:%M:%S.%f')[:-3]+'Z'
 
-def _est_toks(o):
-    "Rule-of-thumb token estimate for every string in `o`: words * 1.5"
-    return int(sum(len(s.split()) for s in _txts(o))*1.5)
+def mk_envelope(
+    kind, # Transcript record type, e.g. 'assistant', 'attachment' or 'system'
+    cwd='.', # Project directory recorded in the envelope
+    uid=None, # Record uuid; random if None
+    ts=None, # ISO8601 timestamp; the current time if None
+    **kwargs, # Fields specific to this record type
+):
+    "Build a Claude Code transcript record with its UUID, timestamp and session metadata."
+    return dict(type=kind, uuid=uid or str(uuid.uuid4()), parentUuid=None, sessionId=None, timestamp=ts or _now(),
+        cwd=str(Path(cwd).expanduser().resolve()), version=CC_VERSION, gitBranch='HEAD', isSidechain=False, userType='external', **kwargs)
 
 # %% #3453820f
 def _record_content(role, content):
@@ -148,24 +156,21 @@ def mk_rec(
     uid=None, # Record uuid; random if None
     ts=None, # ISO8601 timestamp; the current time if None
     model='claude-sonnet-4-6', # Recorded in assistant API metadata; None omits it, so resume uses the user's default
-    input_toks=0, # `input_tokens` recorded in assistant usage, e.g. an estimate of the context so far
     **kwargs, # Extra or overriding envelope fields, e.g. `isCompactSummary=True`
 ):
     "A transcript record for one conversation message, ready for `save_sess`"
-    uid = uid or str(uuid.uuid4())
     content = _record_content(role, content)
     msg = dict(type='message', role=role, content=content)
-    r = dict(type=role, uuid=uid, parentUuid=None, sessionId=None, timestamp=ts or _now(), cwd=str(Path(cwd).expanduser().resolve()),
-        version=CC_VERSION, gitBranch='HEAD', isSidechain=False, userType='external', entrypoint='cli', session_id=None, message=msg)
+    r = mk_envelope(role, cwd, uid, ts, entrypoint='cli', session_id=None, message=msg)
     if role=='user' and isinstance(content, list) and (trs := [b for b in content if isinstance(b, dict) and b.get('type')=='tool_result']):
         c = trs[-1]['content']
         r['toolUseResult'] = c if isinstance(c, list) else [dict(type='text', text=c)]
     if role=='assistant':
         tu = isinstance(content, list) and any(isinstance(b, dict) and b.get('type')=='tool_use' for b in content)
+        uid = r['uuid']
         r['requestId'] = 'req_'+stable_uuid(f'{uid}:req').replace('-', '')[:24]
-        usage = dict(input_tokens=input_toks, output_tokens=_est_toks(content), cache_creation_input_tokens=0, cache_read_input_tokens=0)
         msg.update(id='msg_'+stable_uuid(f'{uid}:msg').replace('-', '')[:24],
-            stop_reason='tool_use' if tu else 'end_turn', stop_sequence=None, stop_details=None, usage=usage)
+            stop_reason='tool_use' if tu else 'end_turn', stop_sequence=None, stop_details=None)
         if model: msg['model'] = model
     return dict(r, **kwargs)
 
@@ -222,11 +227,8 @@ def msgs2recs(
     **kwargs, # Extra envelope fields for every record, e.g. `entrypoint`
 ):
     "Deterministic transcript records for `msgs`, one record per message"
-    out,tot = [],0
-    for i,m in enumerate(msgs):
-        out.append(mk_rec(m['role'], m['content'], cwd=cwd, uid=stable_uuid(f'{key}:{i}:{canon(m)}'), ts=ts, model=model, input_toks=tot, **kwargs))
-        tot += _est_toks(m['content'])
-    return out
+    return [mk_rec(m['role'], m['content'], cwd=cwd, uid=stable_uuid(f'{key}:{i}:{canon(m)}'), ts=ts, model=model, **kwargs)
+            for i,m in enumerate(msgs)]
 
 # %% #94786c44
 @delegates(msgs2recs)
@@ -323,8 +325,7 @@ def mk_deferred(
     ts='2026-01-01T00:00:00.000Z', # Timestamp recorded in the envelope
 ):
     "A `hook_deferred_tool` attachment record marking `tu` as deferred, ready for `save_sess`"
-    return dict(type='attachment', uuid=uid or str(uuid.uuid4()), parentUuid=None, sessionId=None, isSidechain=False,
-        timestamp=ts, userType='external', cwd=str(Path(cwd).expanduser().resolve()), version=CC_VERSION, gitBranch='HEAD',
+    return mk_envelope('attachment', cwd, uid, ts,
         attachment=dict(type='hook_deferred_tool', toolUseID=tu['id'], toolName=tu['name'], toolInput=tu.get('input', {}),
             hookName='settings', hookEvent='PreToolUse', permissionMode='default'))
 
