@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.11
+
+### New Features
+
+- Build Claude transcript records without inventing token counts ([#15](https://github.com/AnswerDotAI/fastclaude/pull/15)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.10
 
 ### Bug Fixes
