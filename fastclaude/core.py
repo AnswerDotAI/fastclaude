@@ -50,6 +50,8 @@ def _join_split(msgs):
         else: res.append(m)
     return res
 
+def _tool_results(blocks): return isinstance(blocks, list) and bool(blocks) and all(b.get('type')=='tool_result' for b in blocks)
+
 def compile_msgs(
     msgs, # Complete history as `Msg`s, ending with a user prompt or with the tool results Claude asked for
 ):
@@ -59,18 +61,19 @@ def compile_msgs(
     `deferred` is the pending `(tool_use, tool_result)` pair, or None for a live prompt.
     """
     msgs = listify(msgs)
-    if not msgs: raise ValueError('empty message history')
-    den = [part for m in msgs for part in (m.raw if m.raw_api=='claude_code' else denorm_msgs([m]))]
-    den = _join_split(prefix_tools(den, MCP_PREFIX, skip=SERVER_TOOLS))
-    lc = den[-1]['content']
-    if msgs[-1].role=='user' and any(isinstance(p, (Text,Media)) for p in msgs[-1].content): return den[:-1], lc, None
-    if den[-1]['role']=='user' and isinstance(lc, list) and lc and all(b.get('type')=='tool_result' for b in lc):
-        tus = {b['id']: b for m in den for b in (m['content'] if isinstance(m['content'], list) else []) if b.get('type')=='tool_use'}
-        pend = [tus.get(b['tool_use_id']) for b in lc]
-        if None in pend: raise ValueError('a trailing tool result answers no tool_use in the history')
-        hist = den[:-1] + ([dict(role='user', content=lc[:-1])] if len(lc)>1 else [])
-        return hist, None, (pend[-1], lc[-1])
-    raise ValueError('history must end with a user prompt or tool results')
+    wire = (part for m in msgs for part in (m.raw if m.raw_api=='claude_code' else denorm_msgs([m])))
+    hist = _join_split(prefix_tools(wire, MCP_PREFIX, skip=SERVER_TOOLS))
+    if not hist: raise ValueError('empty message history')
+    last = hist.pop()
+    blocks = last['content']
+    if msgs[-1].role=='user' and any(isinstance(p, (Text,Media)) for p in msgs[-1].content): return hist, blocks, None
+    if last['role']!='user' or not _tool_results(blocks): raise ValueError('history must end with a user prompt or tool results')
+
+    calls = {b['id']:b for m in hist if isinstance(m['content'], list) for b in m['content'] if b.get('type')=='tool_use'}
+    if any(b['tool_use_id'] not in calls for b in blocks): raise ValueError('a trailing tool result answers no tool_use in the history')
+    if len(blocks)>1: hist.append(dict(role='user', content=blocks[:-1]))
+    result = blocks[-1]
+    return hist, None, (calls[result['tool_use_id']], result)
 
 # %% #33a30a50
 def _context_prefix(recs):
@@ -215,7 +218,7 @@ def _track(self:ClaudeRun, m):
         for p in parts:
             if isinstance(p, ToolUse): p.name = self._names[p.id] = unqual(p.name)
         self.messages.append(Msg('assistant', parts, raw=m['message'], raw_api='anthropic'))
-    elif t=='user' and isinstance(c, list) and c and all(b.get('type')=='tool_result' for b in c):
+    elif t=='user' and _tool_results(c):
         if any(b.get('tool_use_id')==self._deferred for b in c): return
         self.messages.append(Msg('tool', [ToolResult(id=b.get('tool_use_id'), name=self._names.get(b.get('tool_use_id')),
             text=_flat(b.get('content',''))) for b in c], raw=m['message'], raw_api='anthropic'))

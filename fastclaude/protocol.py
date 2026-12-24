@@ -179,15 +179,14 @@ async def events(self:ClaudeProto):
     "Handle control messages and yield other events from Claude Code"
     try:
         async for m in read_msgs(self.proc.stdout):
-            t = m.get('type')
+            t,rid = m.get('type'),m.get('request_id')
             if t=='control_response': self._resolve(m)
             elif t=='control_request':
-                rid = m.get('request_id')
                 task = asyncio.create_task(self._handle(rid, m.get('request') or {}))
                 self._inflight[rid] = task
                 task.add_done_callback(lambda _,rid=rid: self._inflight.pop(rid, None))
             elif t=='control_cancel_request':
-                if task := self._inflight.pop(m.get('request_id'), None): task.cancel()
+                if task := self._inflight.get(rid): task.cancel()
             else: yield m
     finally: await self.aclose()
 
@@ -197,6 +196,5 @@ async def events(self:ClaudeProto):
 @patch
 async def aclose(self:ClaudeProto):
     "Cancel in-flight handlers and pending requests"
-    for t in list(self._inflight.values()): t.cancel()
-    for f in self._pending.values():
-        if not f.done(): f.cancel()
+    for task in self._inflight.values(): task.cancel()
+    for fut in self._pending.values(): fut.cancel()
