@@ -156,15 +156,13 @@ class ClaudeRun:
         prompt_cache_key=None, # Stable conversation key for retaining account-context reminders
         **kwargs, # Passed to `claude_cmd`, e.g. `system`, `setting_sources`, `mcp_config`
     ):
-        store_attr('msgs,model,tools,cwd,native_tools,allowed,env,prompt_cache_key')
-        self.cmd_kwargs = kwargs
+        store_attr(cmd_kwargs=kwargs)
         self.messages,self.result,self.proc,self.proto = [],None,None,None
         self._names,self._closed,self._spath,self._deferred = {},False,None,None
         self._cpath = xdg_cache_home()/'fastclaude'/'contexts'/f'{stable_uuid(prompt_cache_key)}.json' if prompt_cache_key else None
+        self._it = self._run()
 
-    def __aiter__(self):
-        if not hasattr(self, '_it'): self._it = self._run()
-        return self._it
+    def __aiter__(self): return self._it
 
 @delegates(ClaudeRun)
 def astream(msgs, **kwargs):
