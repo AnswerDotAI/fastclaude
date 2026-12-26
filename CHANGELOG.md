@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.13
+
+### New Features
+
+- Find the newest Claude transcript for a project ([#17](https://github.com/AnswerDotAI/fastclaude/pull/17)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.12
 
 ### New Features
