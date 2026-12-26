@@ -15,7 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = ["fastcore>=2.3.27", "python-fastllm>=0.0.42"]
-version = "0.0.13"
+version = "0.0.14"
 
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/fastclaude"
