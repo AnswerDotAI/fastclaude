@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.14
+
+### Breaking Changes
+
+- Separate native tool availability from permission grants ([#18](https://github.com/AnswerDotAI/fastclaude/pull/18)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.13
 
 ### New Features
