@@ -186,10 +186,10 @@ async def _spawn(self:ClaudeRun):
         tu,tr = deferred
         recs.append(mk_deferred(tu, cwd=self.cwd))
         held,self._deferred = tool_reply(tr.get('content',''), tr.get('is_error', False)),tu['id']
-    schemas,native = mk_tools(self.tools),listify(self.native_tools)
-    allowed = [MCP_PREFIX+s['name'] for s in schemas] + native + listify(self.allowed)
+    schemas = mk_tools(self.tools)
+    allowed = [MCP_PREFIX+s['name'] for s in schemas] + listify(self.allowed)
     argv = claude_cmd(self.model, resume=sid if recs else None, tools=bool(schemas),
-        native_tools=native, allowed=allowed, **self.cmd_kwargs)
+        native_tools=self.native_tools, allowed=allowed, **self.cmd_kwargs)
     if not shutil.which(argv[0]): raise FileNotFoundError(f"claude executable not found: {argv[0]}")
     if recs:
         self._spath = _transcript(sess_dir(self.cwd), sid)
