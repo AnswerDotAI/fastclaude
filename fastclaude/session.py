@@ -285,8 +285,7 @@ def _fork_title(recs):
         if t := first(r[k] for r in reversed(recs) if r.get(k)): return t
     return next((rec_txt(r).partition('\n')[0] for r in recs if r.get('type')=='user'), 'Forked session')
 
-def _fork_records(recs, up_to=None, title=None):
-    ssid = sess_id(recs)
+def _fork_chain(recs, up_to, ssid, now):
     ids,out = {},[]
     for r in recs:
         if r.get('isSidechain') or not isinstance(uid := r.get('uuid'), str): continue
@@ -298,7 +297,6 @@ def _fork_records(recs, up_to=None, title=None):
         if uid==up_to: break
     else:
         if up_to: raise ValueError(f'uuid not in transcript: {up_to}')
-    now = _now()
     for r in out:
         uid,lp = r['uuid'],r.get('logicalParentUuid')
         r.update(uuid=ids[uid], parentUuid=ids.get(r.get('parentUuid')), logicalParentUuid=ids.get(lp, lp), isSidechain=False,
@@ -306,6 +304,11 @@ def _fork_records(recs, up_to=None, title=None):
         r.setdefault('timestamp', now)
         for k in ('teamName','agentName','slug','sourceToolAssistantUUID'): r.pop(k, None)
     if out: out[-1]['timestamp'] = now
+    return out
+
+def _fork_records(recs, up_to=None, title=None):
+    ssid,now = sess_id(recs),_now()
+    out = _fork_chain(recs, up_to, ssid, now)
     reps = [x for r in recs if r.get('type')=='content-replacement' and r.get('sessionId')==ssid for x in (r.get('replacements') or [])]
     if reps: out.append(dict(type='content-replacement', replacements=reps, uuid=str(uuid.uuid4()), timestamp=now))
     out.append(dict(type='custom-title', customTitle=title or f'{_fork_title(recs)} (fork)', uuid=str(uuid.uuid4()), timestamp=now))
